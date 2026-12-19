@@ -94,7 +94,7 @@ def delete_task(task_id):
 def generate_plan(prompt_text):
     client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
     response = client.models.generate_content(
-        model="gemini-2.5-flash",
+        model="gemini-3.5-flash-lite",
         contents=f"{SYSTEM_PROMPT}\n\nتفاصيل الفعالية المطلوبة:\n{prompt_text}"
     )
     return response.text
