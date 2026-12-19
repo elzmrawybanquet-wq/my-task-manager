@@ -1,193 +1,205 @@
-import os
 import streamlit as st
+from google import genai
+import gspread
+from google.oauth2.service_account import Credentials
 from datetime import datetime
-from crewai import Agent, Task, Crew, LLM
+import uuid
 
-# إعدادات الصفحة
 st.set_page_config(
-    page_title="إدارة حفلات جولدن جويل | توزيع المهام",
-    page_icon="💎",
+    page_title="مدير مهام حفلات جولدن جويل",
+    page_icon="🏨",
     layout="wide"
 )
 
-# تحسين عرض اللغة العربية (RTL)
+# تنسيق عربي مريح للموبايل
 st.markdown("""
-    <style>
+<style>
     .stApp { direction: rtl; text-align: right; }
-    .stTextArea textarea, .stTextInput input, .stSelectbox div { direction: rtl; text-align: right; }
-    div[data-testid="stMarkdownContainer"] p, div[data-testid="stMarkdownContainer"] li { text-align: right; }
-    </style>
+    h1, h2, h3, p, label, div, button, select, textarea, input {
+        direction: rtl;
+        text-align: right;
+    }
+    .stButton > button { width: 100%; }
+</style>
 """, unsafe_allow_html=True)
 
-# قراءة مفتاح Gemini من Secrets أو متغيرات البيئة
-api_key = st.secrets.get("GEMINI_API_KEY", os.environ.get("GEMINI_API_KEY", ""))
+# --- دستور العمل وفريق فندق جولدن جويل ---
+SYSTEM_PROMPT = """
+أنت مساعد عمليات ميدانية وخبير إدارة حفلات ومؤتمرات في فندق "جولدن جويل" (Golden Jewel Hotel).
+مهمتك إعداد خطط تشغيلية وتاسكات ميدانية دقيقة، مباشرة، وقابلة للتنفيذ الفوري وموزعة بالأسماء والتوقيتات.
 
-if not api_key:
-    st.error("⚠️ لم يتم العثور على مفتاح GEMINI_API_KEY. تأكد من إضافته في إعدادات Secrets في Streamlit.")
-    st.stop()
+هيكل الفريق الميداني المعتمد:
+1. محمود سعيد (مشرف / رئيس صف): الإشراف الميداني، متابعة التنفيذ، استلام المواقع.
+2. يارا أحمد (Banquet Coordinator): التنسيق التشغيلي، متابعة الجداول، التواصل مع الأقسام.
+3. أميرة أحمد (Sales Banquet): التأكد من بنود العقد، التوقيعات، التأمين المالي، ومتطلبات العميل.
+4. علي أحمد (مضيف): الضيافة، الاستقبال، تجهيز السيرفيس.
+5. علي محمود (كاجوال ثابت): الدعم اللوجستي، التجهيز، النقل، والتشطيبات.
 
-os.environ["GEMINI_API_KEY"] = api_key
+المقاول الخارجي المعتمد للديكور:
+- شركة برايدال (Bridal).
 
-# تهيئة نموذج Gemini
-llm = LLM(
-    model="gemini/gemini-3.5-flash-lite",
-    api_key=api_key
-)
+قواعد التشغيل الأساسية والتايم لاين:
+1. نموذج المرور الدوري: الالتزام ببنود نموذج المرور الدوري (SF 08-13-19).
+2. أفراح الشاطئ وحمام السباحة: التجهيز يتم على مرحلتين، والتسليم النهائي للموقع يكون قبل الحفل بساعة كاملة.
+3. المؤتمرات: تطبيق قواعد تنظيم المؤتمرات وتأمين الهدايا والمواد الدعائية.
+4. ساعة الصفر المعتادة للحفلات: تبدأ 8:00 مساءً، والتسليم/الإخلاء 2:00 صباحاً مع تفعيل بند التأمين المالي.
 
-# البيانات الافتراضية لفريق جولدن جويل (محفورة من دستور الشغل)
-DEFAULT_TEAM = """- محمود سعيد (مشرف / رئيس صف - شيفت صباحي): قيادة تيم الكاجوال في الأفراح (4 كاجوال لـ 100 ضيف، 6 كاجوال لـ 200 ضيف + 1 كاجوال ثابت + 1 مضيف). إدارة المؤتمرات حتى 100 ضيف (بدون كاجوال خارجي؛ وفوق 100 ضيف يُستعان بمضيفين من قسم الأغذية والمشروبات). نقطة قوة: حسن التصرف وقيادة الفريق.
-- يارا أحمد (بانكوت كوردنيتور - شيفت صباحي): الأعمال الورقية، إخراج الـ BEO، كتابة عقود الأفراح، تحصيل المبالغ قبل 30 يوماً من الحفل، إرسال إيميل حجز الغرف، ومتابعة العملاء. ملاحظة إدارية: لا تعمل من تلقاء نفسها وتحتاج دائماً للتوجيه والتذكير بخطوات واضحة ومحددة.
-- أميرة أحمد (سيلز بانكوت): تبدأ العمل يوم السبت 19-12-2026، لديها خبرة سابقة تحت مظلة متعهد الديكور السابق وملمة بتفاصيل الشغل. ملاحظة إدارية: تحتاج تدريب وتوجيه للانتقال من فكر الشركة الحرة إلى سياسات ومتطلبات الفندق الجديدة.
-- علي أحمد (مضيف - شيفت مسائي): يقود جميع عمالة الكاجوال في الشيفت المسائي. نقطة قوة: متحمس وأمين. ملاحظة إدارية: لا يحب العمل بالحفلات ويأمل بالانتقال للمطعم الرئيسي (يحتاج تحفيز وتوزيع واضح).
-- علي محمود (كاجوال ثابت): متابعة الكاجوال القادم للأفراح ومساعدة علي أحمد (المضيف). نشيط ومتحمس ويتحمل المسؤولية ويُعتمد عليه بشكل بسيط.
-- الجهات الخارجية والمقاولين: شركة برايدال (متعهد الديكور بالفندق)، الدي جي، المصور، فرقة الزفة، عمال الاستيدج والشاشات والإضاءة والفيديو."""
+اكتب الخطة دائماً في شكل نقاط واضحة وتايم لاين زمني مع تحديد (المسؤول بالاسم) أمام كل مهمة، وأضف قائمة تحقق (Checklist) سريعة للاستلام والتسليم.
+"""
 
-DEFAULT_TASKS = """- المرور الدوري اليومي (SF 08-13-19): فحص البهو، القاعة المختارة (السجاد، الإضاءة، الترابيزات، البوفيه)، مكتب الحفلات، فتح مكتب الديكور الساعة 12 ظهراً، الحمامات، الكريدورات الخلفية، مخزن العدة والجرد اليومي، ومخزن المشروبات.
-- تجهيز القاعة/المكان واستلام الديكور والتركيبات من شركة برايدال.
-- متابعة جاهزية الصوت، الإضاءة، الشاشات، والاستيدج، وفصل أي كراسي أو مفارش تالفة.
-- مراجعة الأوراق التشغيلية (BEO، العقود، التحصيلات، وحجز الغرف) والتأكد من عدد العمالة المطلوبة.
-- إغلاق القاعة والتسليم النهائي في تمام الساعة 2:00 صباحاً."""
-
-DEFAULT_NOTES = """- ساعة الصفر المعتادة: دخول المعازيم الساعة 8:00 مساءً (مدة الحفل 5 ساعات، والتسليم النهائي الساعة 2:00 صباحاً).
-- بند مالي صارم: أي ساعة إضافية بعد 2:00 صباحاً تُحتسب بـ 1000 جنيه تُخصم من مبلغ التأمين (10,000 جنيه).
-- يُرجى تضمين نقطة تفتيش لكل قسم والتأكد من تسليم شركة برايدال قبل الحفل بساعة على الأقل."""
-
-# حفظ الحالة مؤقتاً داخل الجلسة لتفادي ضياع النتائج
-if "last_plan" not in st.session_state:
-    st.session_state["last_plan"] = ""
-
-# --- واجهة المستخدم ---
-st.title("💎 نظام إدارة المهام الميدانية | حفلات جولدن جويل")
-st.caption("مُخصص لمساعد رئيس قسم الحفلات — Golden Jewel Beach & Hotel")
-
-# اختيار سريع لنوع الفعالية
-col_type, col_loc, col_guests = st.columns([2, 2, 1])
-with col_type:
-    event_type = st.selectbox(
-        "📌 نوع الفعالية اليوم:",
-        [
-            "فرح داخل قاعة",
-            "فرح شاطئ أو حمام سباحة",
-            "مؤتمر",
-            "مرور دوري يومي فقط (SF 08-13-19)"
-        ]
+# --- الاتصال بـ Google Sheets ---
+@st.cache_resource
+def get_worksheet():
+    scopes = [
+        "https://www.googleapis.com/auth/spreadsheets",
+        "https://www.googleapis.com/auth/drive",
+    ]
+    creds = Credentials.from_service_account_info(
+        dict(st.secrets["gcp_service_account"]),
+        scopes=scopes,
     )
-with col_loc:
-    event_location = st.selectbox(
-        "🏛️ المكان / القاعة:",
-        ["قاعة جولدن", "قاعة دايموند", "قاعة رويال", "قاعة جاسمين", "قاعة بيربيل", "الشاطئ", "حمام السباحة"]
+    client = gspread.authorize(creds)
+    sheet = client.open_by_url(st.secrets["SHEET_URL"])
+    return sheet.sheet1
+
+def load_tasks():
+    ws = get_worksheet()
+    records = ws.get_all_records()
+    return records
+
+def save_task(event_date, event_type, location, guests, status, plan_text):
+    ws = get_worksheet()
+    task_id = f"GJ-{str(uuid.uuid4())[:6].upper()}"
+    row = [task_id, str(event_date), event_type, location, str(guests), status, plan_text]
+    ws.append_row(row)
+    return task_id
+
+def update_task_status(task_id, new_status):
+    ws = get_worksheet()
+    cell = ws.find(task_id, in_column=1)
+    if cell:
+        ws.update_cell(cell.row, 6, new_status)
+        return True
+    return False
+
+def delete_task(task_id):
+    ws = get_worksheet()
+    cell = ws.find(task_id, in_column=1)
+    if cell:
+        ws.delete_rows(cell.row)
+        return True
+    return False
+
+# --- الاتصال بـ Gemini ---
+def generate_plan(prompt_text):
+    client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
+    response = client.models.generate_content(
+        model="gemini-2.5-flash",
+        contents=f"{SYSTEM_PROMPT}\n\nتفاصيل الفعالية المطلوبة:\n{prompt_text}"
     )
-with col_guests:
-    guests_count = st.number_input("👥 عدد الضيوف:", min_value=10, max_value=1000, value=200, step=10)
+    return response.text
 
-st.divider()
+# --- واجهة التطبيق ---
+st.title("🏨 نظام إدارة مهام حفلات جولدن جويل")
 
-col1, col2 = st.columns(2)
-with col1:
-    team_input = st.text_area("👥 هيكل الفريق والمقاولين (قابل للتعديل السريع):", value=DEFAULT_TEAM, height=280)
-with col2:
-    tasks_input = st.text_area("📋 المهام المطلوبة اليوم:", value=DEFAULT_TASKS, height=280)
+tab_new, tab_archive = st.tabs(["➕ إنشاء تاسك / خطة جديدة", "🗂️ أرشيف المهام والتبديل بينها"])
 
-notes_input = st.text_area("🚨 تنبيهات هامة ومواعيد محددة:", value=DEFAULT_NOTES, height=110)
-
-# قواعد تلقائية تُحقن حسب نوع الفعالية
-auto_rules = ""
-if event_type == "فرح داخل قاعة":
-    casual_needed = 4 if guests_count <= 100 else (6 if guests_count <= 200 else 8)
-    auto_rules = f"قواعد تلقائية للفرح الداخلي ({guests_count} ضيف): عدد عمال الكاجوال الخارجي المطلوب توفيرهم عبر شركة برايدال تقريباً {casual_needed} كاجوال بالإضافة إلى 1 كاجوال ثابت (علي محمود) و1 مضيف (علي أحمد). التسليم النهائي 2:00 صباحاً (1000 جنيه/ساعة إضافية من تأمين 10,000 جنيه)."
-elif event_type == "فرح شاطئ أو حمام سباحة":
-    casual_needed = 4 if guests_count <= 100 else (6 if guests_count <= 200 else 8)
-    auto_rules = f"قواعد تلقائية صارمة لأفراح الشاطئ وحمام السباحة: التجهيز يتم على مرحلتين (تخزين المعدات قبلها بيوم بمكان متفق عليه، ثم الفرش قبل الحفل بساعتين فقط بعد إخلاء النزلاء قبل المغرب). تنبيه شديد اللهجة لشركة برايدال والفرق الفنية: يُمنع تماماً التأخير في تركيب الكوشة أو الشاشة أو الإضاءة أو الاستيدج لما بعد دخول الضيوف؛ يجب التسليم النهائي قبل الموعد بساعة على الأقل عبر المدير المسؤول. عدد الكاجوال المطلوب: حوالي {casual_needed} كاجوال خارجي + علي محمود + علي أحمد."
-elif event_type == "مؤتمر":
-    fb_support = "بدون كاجوال خارجي (يكفي 1 كاجوال ثابت + 1 مضيف ثابت)." if guests_count <= 100 else "العدد فوق 100 ضيف: يجب الاستعانة بمضيفين إضافيين من قسم الأغذية والمشروبات (F&B)."
-    auto_rules = f"قواعد تلقائية صارمة للمؤتمر ({guests_count} ضيف): {fb_support} بنود خطر إجبارية (عين المدير): فحص التكييف والصوت والاستيدج قبل المؤتمر لتفادي أي عطل كارثي، وتأمين هدايا المنظمين في مكان مغلق/مؤمّن تماماً لمنع فقدانها بسبب تجول عمال الصيانة أو الهاوسكيبنج الليلي."
-else:
-    auto_rules = "تفعيل نموذج المرور الدوري اليومي (SF 08-13-19) بالكامل على القاعات الخمس، البهو، مكتب الحفلات، فتح مكتب الديكور الساعة 12 ظهراً، الحمامات، الكريدورات الخلفية، فرز المفارش والكراسي، مخزن العدة والجرد، مخزن المشروبات، وترابيزات البوفيه."
-
-# زر التشغيل
-if st.button("🚀 توزيع المهام وإنشاء خطة المتابعة ورسائل الواتساب", type="primary", use_container_width=True):
-    with st.spinner("جاري إعداد خطة التشغيل الميدانية لفندق جولدن جويل..."):
-        try:
-            ops_manager = Agent(
-                role="مساعد رئيس قسم الحفلات ومخطط عمليات ميدانية في فندق جولدن جويل",
-                goal="إنشاء خطة تشغيل ميدانية دقيقة ومقسمة لكل موظف مع رسائل واتساب جاهزة للنسخ، مع الالتزام الصارم بدستور الشغل ونقاط الخطر لكل فعالية.",
-                backstory=(
-                    "أنت مدير تشغيل خبير في فندق جولدن جويل (Golden Jewel Beach & Hotel). "
-                    "تعرف فريقك جيداً: محمود سعيد يقود الشيفت الصباحي والمؤتمرات؛ يارا أحمد تحتاج تذكيرات محددة جداً لأنها لا تعمل من تلقاء نفسها؛ "
-                    "أميرة أحمد جديدة وتحتاج توجيه لسياسات الفندق؛ علي أحمد يقود الكاجوال في الشيفت المسائي لكنه يحتاج تحفيز؛ وعلي محمود كاجوال ثابت نشيط. "
-                    "متعهد الديكور هو (شركة برايدال) فقط. أسلوبك عملي ومباشر ومناسب للعرض على شاشة الهاتف."
-                ),
-                llm=llm,
-                verbose=False
-            )
-
-            task_desc = f"""
-            نوع الفعالية: {event_type}
-            المكان: {event_location}
-            عدد الضيوف: {guests_count}
-            التاريخ: {datetime.now().strftime('%Y-%m-%d')}
-
-            هيكل الفريق والمقاولين:
-            {team_input}
-
-            المهام المطلوبة:
-            {tasks_input}
-
-            تنبيهات إضافية:
-            {notes_input}
-
-            القواعد الإجبارية المفعلة لهذا اليوم:
-            {auto_rules}
-
-            المطلوب إخراجه بالضبط (باللغة العربية الواضحة والمنظمة):
-            1. **ملخص سريع وتنبيهات الخطر (عين المدير):** أهم 3-4 نقاط تفتيش إجبارية لهذا النوع من الفعاليات.
-            2. **قائمة المهام المنفصلة لكل موظف:** قسم واضح لكل من (محمود سعيد، يارا أحمد، أميرة أحمد، علي أحمد، علي محمود) وقسم خاص بـ (شركة برايدال والفرق الفنية). راعِ نقاط القوة والضعف والملاحظات الإدارية لكل موظف.
-            3. **رسائل واتساب جاهزة للنسخ (Copy-Paste):** ضع كل رسالة داخل مربع نصي منفصل (code block) لتكون جاهزة للإرسال الفوري لكل موظف ولشركة برايدال.
-            """
-
-            plan_task = Task(
-                description=task_desc,
-                expected_output="خطة عمل ميدانية مقسمة لكل موظف بالإضافة إلى رسائل واتساب جاهزة للنسخ داخل مربعات كود.",
-                agent=ops_manager
-            )
-
-            crew = Crew(
-                agents=[ops_manager],
-                tasks=[plan_task],
-                verbose=False
-            )
-
-            result = crew.kickoff()
-            st.session_state["last_plan"] = str(result)
-
-        except Exception as e:
-            st.error(f"حدث خطأ أثناء التشغيل: {e}")
-
-# عرض الخطة المحفوظة وأزرار التحميل
-if st.session_state["last_plan"]:
-    st.divider()
-    st.subheader("✅ خطة التشغيل الميدانية الجاهزة")
-
-    # أزرار التحميل لتفادي ضياع الشغل
-    d_col1, d_col2 = st.columns(2)
-    filename_base = f"golden_jewel_{datetime.now().strftime('%Y%m%d_%H%M')}"
-    with d_col1:
-        st.download_button(
-            label="📥 تحميل الخطة (ملف نصي TXT)",
-            data=st.session_state["last_plan"].encode("utf-8"),
-            file_name=f"{filename_base}.txt",
-            mime="text/plain",
-            use_container_width=True
+# التبويب الأول: إنشاء مهمة جديدة
+with tab_new:
+    st.subheader("توليد وحفظ خطة تشغيلية جديدة")
+    col1, col2 = st.columns(2)
+    with col1:
+        event_date = st.date_input("تاريخ الفعالية", value=datetime.today())
+        event_type = st.selectbox(
+            "نوع الفعالية",
+            ["فرح (قاعة)", "فرح (شاطئ / حمام سباحة)", "مؤتمر", "مرور دوري (SF 08-13-19)", "فعالية خاصة"]
         )
-    with d_col2:
-        # تنسيق CSV متوافق مع Excel باللغة العربية (UTF-8 with BOM)
-        csv_data = "\ufeff" + st.session_state["last_plan"].replace('"', '""')
-        st.download_button(
-            label="📊 تحميل نسخة متوافقة مع Excel (CSV)",
-            data=f'"خطة تشغيل جولدن جويل - {event_type} - {event_location}"\n"{csv_data}"'.encode("utf-8"),
-            file_name=f"{filename_base}.csv",
-            mime="text/csv",
-            use_container_width=True
-        )
+    with col2:
+        location = st.text_input("المكان / القاعة", placeholder="مثال: قاعة دايموند / الشاطئ / حمام السباحة")
+        guests = st.number_input("عدد الضيوف", min_value=0, value=150, step=10)
 
-    st.markdown(st.session_state["last_plan"])
+    extra_notes = st.text_area(
+        "ملاحظات إضافية أو تعليمات خاصة (ديكور برايدال، هدايا، توقيت مختلف...)",
+        height=120,
+        placeholder="اكتب أي تفاصيل إضافية هنا..."
+    )
+
+    if st.button("🚀 توليد الخطة وحفظها في Google Sheets", type="primary"):
+        if not location.strip():
+            st.warning("من فضلك اكتب اسم المكان أو القاعة أولاً.")
+        else:
+            with st.spinner("جاري إعداد الخطة وحفظها في الأرشيف..."):
+                try:
+                    prompt = (
+                        f"التاريخ: {event_date}\n"
+                        f"نوع الفعالية: {event_type}\n"
+                        f"المكان: {location}\n"
+                        f"عدد الضيوف: {guests}\n"
+                        f"ملاحظات إضافية: {extra_notes if extra_notes.strip() else 'لا توجد'}"
+                    )
+                    plan_text = generate_plan(prompt)
+                    task_id = save_task(
+                        event_date=event_date,
+                        event_type=event_type,
+                        location=location,
+                        guests=guests,
+                        status="قيد التنفيذ",
+                        plan_text=plan_text
+                    )
+                    st.success(f"تم توليد الخطة وحفظها في Google Sheets برقم: {task_id}")
+                    st.markdown("---")
+                    st.markdown(plan_text)
+                except Exception as e:
+                    st.error(f"حدث خطأ أثناء التنفيذ أو الحفظ: {e}")
+
+# التبويب الثاني: الأرشيف والتبديل بين التاسكات
+with tab_archive:
+    st.subheader("أرشيف المهام المحفوظة (مرتبط بـ Google Sheets)")
+    if st.button("🔄 تحديث القائمة من Google Sheets"):
+        st.rerun()
+
+    try:
+        tasks = load_tasks()
+        if not tasks:
+            st.info("لا توجد مهام محفوظة في الجدول حتى الآن. ابدأ بإنشاء أول مهمة من التبويب الأول.")
+        else:
+            # عرض الأحدث أولاً
+            tasks_rev = list(reversed(tasks))
+            options = {
+                f"{t.get('id', '')} | {t.get('نوع الفعالية', '')} - {t.get('المكان', '')} | {t.get('التاريخ', '')} [{t.get('الحالة', '')}]": t
+                for t in tasks_rev
+            }
+            selected_label = st.selectbox("اختر التاسك لعرضه والتبديل إليه:", list(options.keys()))
+            selected_task = options[selected_label]
+            t_id = str(selected_task.get("id", ""))
+
+            st.markdown("---")
+            c1, c2, c3, c4 = st.columns(4)
+            c1.metric("رقم المهمة", t_id)
+            c2.metric("التاريخ", str(selected_task.get("التاريخ", "")))
+            c3.metric("عدد الضيوف", str(selected_task.get("عدد الضيوف", "")))
+            c4.metric("الحالة الحالية", str(selected_task.get("الحالة", "")))
+
+            col_s1, col_s2 = st.columns(2)
+            with col_s1:
+                new_status = st.selectbox(
+                    "تغيير الحالة:",
+                    ["قيد التنفيذ", "تم التسليم للمقاول", "مكتمل", "ملغي"],
+                    index=0
+                )
+                if st.button("💾 حفظ الحالة الجديدة"):
+                    if update_task_status(t_id, new_status):
+                        st.success("تم تحديث الحالة في Google Sheets!")
+                        st.rerun()
+            with col_s2:
+                st.write("")
+                st.write("")
+                if st.button("🗑️ حذف هذا التاسك من الأرشيف"):
+                    if delete_task(t_id):
+                        st.success("تم حذف التاسك بنجاح.")
+                        st.rerun()
+
+            st.markdown("### 📋 تفاصيل الخطة التشغيلية")
+            st.markdown(selected_task.get("الخطة الكاملة", ""))
+    except Exception as e:
+        st.error(f"تعذر قراءة البيانات من Google Sheets: {e}")
